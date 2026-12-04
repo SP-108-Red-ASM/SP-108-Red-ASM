@@ -27,6 +27,10 @@ func schema(db *sql.DB) error {
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			started_at TIMESTAMP NOT NULL
 		)`,
+		`CREATE TABLE IF NOT EXISTS assessment_import (
+			cyc_id INTEGER PRIMARY KEY,
+			FOREIGN KEY(cyc_id) REFERENCES scan_cycle(id)
+		)`,
 		`CREATE TABLE IF NOT EXISTS host (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			cyc_id INTEGER NOT NULL,
@@ -145,6 +149,15 @@ func SaveCycle(db *sql.DB, hosts []model.Host, endpoints []model.ImportedEndpoin
 			if err != nil {
 				return 0, err
 			}
+		}
+	}
+	if endpoints != nil {
+		_, err := tx.Exec(
+			`INSERT INTO assessment_import (cyc_id) VALUES (?)`,
+			cycleID,
+		)
+		if err != nil {
+			return 0, fmt.Errorf("record assessment import: %w", err)
 		}
 	}
 

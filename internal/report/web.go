@@ -36,8 +36,10 @@ type dashboardPage struct {
 var dashboard = template.Must(template.New("dashboard").Parse(`<!doctype html>
 <html lang="en">
 <head>
+<meta http-equiv="refresh" content="5">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="5">
 <title>SP-108 Scan History</title>
 <style>
 	body { font: 1rem system-ui, sans-serif; color: #182234; background: #f3f6fa; margin: 0; }

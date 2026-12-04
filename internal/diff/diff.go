@@ -146,6 +146,12 @@ func Diff(db *sql.DB, cyc int64) ([]model.Change, error) {
 		return nil, err
 	}
 
+	findingChanges, err := diffFindings(db, cyc)
+	if err != nil {
+		return nil, fmt.Errorf("compare findings: %w", err)
+	}
+	chgs = append(chgs, findingChanges...)
+
 	for _, ch := range chgs {
 		err = saveChange(db, ch)
 		if err != nil {
@@ -153,6 +159,92 @@ func Diff(db *sql.DB, cyc int64) ([]model.Change, error) {
 		}
 	}
 	return chgs, nil
+}
+
+// CompareImportedFindings records finding changes for an assessment-only cycle.
+func CompareImportedFindings(db *sql.DB, cyc int64) ([]model.Change, error) {
+	changes, err := diffFindings(db, cyc)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, change := range changes {
+		if err := saveChange(db, change); err != nil {
+			return nil, err
+		}
+	}
+
+	return changes, nil
+}
+
+func diffFindings(db *sql.DB, cyc int64) ([]model.Change, error) {
+	var prev int64
+	err := db.QueryRow(`
+		SELECT previous.cyc_id
+		FROM assessment_import AS current
+		JOIN assessment_import AS previous ON previous.cyc_id < current.cyc_id
+		WHERE current.cyc_id = ?
+		ORDER BY previous.cyc_id DESC
+		LIMIT 1
+	`, cyc).Scan(&prev)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := db.Query(`
+		WITH cycle_findings AS (
+			SELECT h.cyc_id, h.ip, e.url, f.typ, COALESCE(f.det, '') AS det
+			FROM finding f
+			JOIN web_endpoint e ON e.id = f.ep_id
+			JOIN host h ON h.id = e.host_id
+			WHERE h.cyc_id IN (?, ?)
+		),
+		current_findings AS (
+			SELECT ip, url, typ, det FROM cycle_findings WHERE cyc_id = ?
+		),
+		previous_findings AS (
+			SELECT ip, url, typ, det FROM cycle_findings WHERE cyc_id = ?
+		),
+		added AS (
+			SELECT ip, url, typ, det FROM current_findings
+			EXCEPT
+			SELECT ip, url, typ, det FROM previous_findings
+		),
+		removed AS (
+			SELECT ip, url, typ, det FROM previous_findings
+			EXCEPT
+			SELECT ip, url, typ, det FROM current_findings
+		)
+		SELECT 'new', ip, url, typ, det FROM added
+		UNION ALL
+		SELECT 'gone', ip, url, typ, det FROM removed
+		ORDER BY 1, 2, 3, 4, 5
+	`, prev, cyc, cyc, prev)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var changes []model.Change
+	for rows.Next() {
+		var direction, ip, url, findingType, detail string
+		if err := rows.Scan(&direction, &ip, &url, &findingType, &detail); err != nil {
+			return nil, err
+		}
+
+		changes = append(changes, model.Change{
+			Cyc: cyc,
+			Ent: "finding",
+			Key: fmt.Sprintf("%s %s %s", ip, url, findingType),
+			Typ: direction,
+			Det: detail,
+		})
+	}
+
+	return changes, rows.Err()
 }
 
 func prevCycle(db *sql.DB, cyc int64) (int64, error) {

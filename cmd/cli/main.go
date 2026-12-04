@@ -35,11 +35,15 @@ func run(args []string) error {
 		}
 		return nil
 	}
+	if len(args) == 2 && args[0] == "import" {
+		return app.ImportAssessment(args[1])
+	}
+
 	browse := len(args) == 1 && args[0] == "browse"
 	var cycleID int64
 	if !browse {
 		if len(args) != 2 || args[0] != "report" {
-			return fmt.Errorf("usage: cli [scope | report <cycle-id> | browse]")
+			return fmt.Errorf("usage: cli [scope | report <cycle-id> | browse | import <file>]")
 		}
 		id, err := strconv.ParseInt(args[1], 10, 64)
 		if err != nil || id <= 0 {
