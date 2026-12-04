@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"time"
 
+	"fmt"
 	_ "modernc.org/sqlite"
 )
 
@@ -76,44 +77,98 @@ func schema(db *sql.DB) error {
 	return nil
 }
 
-func NewCycle(db *sql.DB) (int64, error) {
-	res, err := db.Exec(`INSERT INTO scan_cycle (started_at) VALUES (?)`, time.Now().UTC())
+func SaveCycle(db *sql.DB, hosts []model.Host, endpoints []model.ImportedEndpoint) (int64, error) {
+	tx, err := db.Begin()
 	if err != nil {
 		return 0, err
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return 0, err
-	}
-	return id, nil
-}
+	defer tx.Rollback()
 
-func Persist(db *sql.DB, cyc int64, hosts []model.Host) error {
-	for _, h := range hosts {
-		id, err := saveHost(db, cyc, h)
+	result, err := tx.Exec(
+		`INSERT INTO scan_cycle (started_at) VALUES (?)`,
+		time.Now().UTC(),
+	)
+	if err != nil {
+		return 0, err
+	}
+
+	cycleID, err := result.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+
+	hostIDs := make(map[string]int64, len(hosts))
+	for _, host := range hosts {
+		hostID, err := saveHost(tx, cycleID, host)
 		if err != nil {
-			return err
+			return 0, err
 		}
-		for _, p := range h.Ports {
-			err = savePort(db, id, p)
-			if err != nil {
-				return err
+		hostIDs[host.IP] = hostID
+
+		for _, port := range host.Ports {
+			if err := savePort(tx, hostID, port); err != nil {
+				return 0, err
 			}
 		}
 	}
-	return nil
+
+	for _, endpoint := range endpoints {
+		hostID, ok := hostIDs[endpoint.HostIP]
+		if !ok {
+			return 0, fmt.Errorf("imported endpoint host %q was not discovered in this cycle", endpoint.HostIP)
+		}
+		if endpoint.URL == "" {
+			return 0, fmt.Errorf("imported endpoint for host %q has an empty URL", endpoint.HostIP)
+		}
+
+		result, err := tx.Exec(
+			`INSERT INTO web_endpoint (host_id, url) VALUES (?, ?)`,
+			hostID, endpoint.URL,
+		)
+		if err != nil {
+			return 0, err
+		}
+
+		endpointID, err := result.LastInsertId()
+		if err != nil {
+			return 0, err
+		}
+
+		for _, finding := range endpoint.Findings {
+			if finding.Typ == "" {
+				return 0, fmt.Errorf("imported finding for %q has an empty type", endpoint.URL)
+			}
+			_, err := tx.Exec(
+				`INSERT INTO finding (ep_id, typ, det, raw) VALUES (?, ?, ?, ?)`,
+				endpointID, finding.Typ, finding.Det, finding.Raw,
+			)
+			if err != nil {
+				return 0, err
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return cycleID, nil
 }
 
-func saveHost(db *sql.DB, cyc int64, h model.Host) (int64, error) {
-	r, err := db.Exec(`INSERT INTO host (cyc_id, ip, state) VALUES (?,?,?)`, cyc, h.IP, h.State)
+func saveHost(tx *sql.Tx, cyc int64, h model.Host) (int64, error) {
+	r, err := tx.Exec(
+		`INSERT INTO host (cyc_id, ip, state) VALUES (?,?,?)`,
+		cyc, h.IP, h.State,
+	)
 	if err != nil {
 		return 0, err
 	}
 	return r.LastInsertId()
 }
 
-func savePort(db *sql.DB, hostID int64, p model.PortSvc) error {
-	_, err := db.Exec(`INSERT INTO port_service (host_id, port, proto, service, version, state) VALUES (?,?,?,?,?,?)`,
-		hostID, p.Port, p.Proto, p.Service, p.Version, p.State)
+func savePort(tx *sql.Tx, hostID int64, p model.PortSvc) error {
+	_, err := tx.Exec(
+		`INSERT INTO port_service (host_id, port, proto, service, version, state) VALUES (?,?,?,?,?,?)`,
+		hostID, p.Port, p.Proto, p.Service, p.Version, p.State,
+	)
 	return err
 }

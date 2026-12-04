@@ -1,14 +1,16 @@
 package app
 
 import (
-	"SP_108_Red_ASM/internal/config"
-	"SP_108_Red_ASM/internal/discovery"
-	"SP_108_Red_ASM/internal/model"
-	"SP_108_Red_ASM/internal/store"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
+
+	"SP_108_Red_ASM/internal/config"
+	"SP_108_Red_ASM/internal/diff"
+	"SP_108_Red_ASM/internal/discovery"
+	"SP_108_Red_ASM/internal/model"
+	"SP_108_Red_ASM/internal/store"
 )
 
 const banner = `==================================================
@@ -24,28 +26,55 @@ func Run() error {
 	}
 	fmt.Printf("config loaded: %d target(s) in scope, %d worker(s)\n\n", len(c.Scope), c.Workers)
 
+	var endpoints []model.ImportedEndpoint
+	findingCount := 0
+	importPath := os.Getenv("SP108_FINDINGS_FILE")
+	if importPath != "" {
+		data, err := os.ReadFile(importPath)
+		if err != nil {
+			return fmt.Errorf("read findings import: %w", err)
+		}
+		if err := json.Unmarshal(data, &endpoints); err != nil {
+			return fmt.Errorf("decode findings import: %w", err)
+		}
+		if endpoints == nil {
+			return fmt.Errorf("findings import must contain a JSON array")
+		}
+		for _, endpoint := range endpoints {
+			findingCount += len(endpoint.Findings)
+		}
+	}
+
 	db, err := store.Open(c.DBPath)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 
-	cyc, err := store.NewCycle(db)
-	if err != nil {
-		return err
-	}
-
 	hosts, err := discovery.Scan(c)
 	if err != nil {
 		return err
 	}
 
-	err = store.Persist(db, cyc, hosts)
+	cyc, err := store.SaveCycle(db, hosts, endpoints)
 	if err != nil {
 		return err
 	}
 
-	summarize(hosts, cyc, c.DBPath)
+	changes, err := diff.Diff(db, cyc)
+	if err != nil {
+		return fmt.Errorf("compare saved cycle %d: %w", cyc, err)
+	}
+
+	summarize(hosts, cyc, c.DBPath, importPath != "", findingCount)
+	fmt.Printf("Changes recorded:    %d\n", len(changes))
+	for _, change := range changes {
+		fmt.Printf("  %-14s %-5s %s", change.Typ, change.Ent, change.Key)
+		if change.Det != "" {
+			fmt.Printf("  %s", change.Det)
+		}
+		fmt.Println()
+	}
 
 	if os.Getenv("SP108_DEBUG") != "" {
 		b, err := json.MarshalIndent(hosts, "", "  ")
@@ -56,18 +85,21 @@ func Run() error {
 		fmt.Println(string(b))
 	}
 
-	// sqlmap/audit, diff, and web display are added from here once ready
 	return nil
 }
 
-func summarize(hosts []model.Host, cyc int64, dbPath string) {
+func summarize(hosts []model.Host, cyc int64, dbPath string, imported bool, findings int) {
 	up := 0
 	ports := 0
 	for _, h := range hosts {
 		if h.State == "up" {
 			up++
 		}
-		ports += len(h.Ports)
+		for _, p := range h.Ports {
+			if p.State == "open" {
+				ports++
+			}
+		}
 	}
 
 	fmt.Println()
@@ -76,7 +108,11 @@ func summarize(hosts []model.Host, cyc int64, dbPath string) {
 	fmt.Println(strings.Repeat("=", 50))
 	fmt.Printf("Hosts up:            %d/%d\n", up, len(hosts))
 	fmt.Printf("Open ports found:    %d\n", ports)
-	fmt.Printf("Vuln findings:       0 (assessment module pending)\n")
+	if imported {
+		fmt.Printf("Vuln findings:       %d (imported)\n", findings)
+	} else {
+		fmt.Println("Vuln findings:       no assessment imported")
+	}
 	fmt.Println()
 
 	for _, h := range hosts {

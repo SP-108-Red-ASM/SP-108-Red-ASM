@@ -74,6 +74,78 @@ func Diff(db *sql.DB, cyc int64) ([]model.Change, error) {
 	}
 	rows.Close()
 
+	rows, err = db.Query(`
+		SELECT h.ip, p.port, p.proto, old_p.state, p.state
+		FROM port_service p
+		JOIN host h ON h.id = p.host_id
+		JOIN host old_h ON old_h.ip = h.ip AND old_h.cyc_id = ?
+		JOIN port_service old_p
+			ON old_p.host_id = old_h.id
+			AND old_p.port = p.port
+			AND old_p.proto = p.proto
+		WHERE h.cyc_id = ? AND old_p.state <> p.state
+	`, prev, cyc)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var ip, proto, oldState, newState string
+		var port int
+		if err := rows.Scan(&ip, &port, &proto, &oldState, &newState); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		chgs = append(chgs, model.Change{
+			Cyc: cyc,
+			Ent: "port",
+			Key: fmt.Sprintf("%s:%d/%s", ip, port, proto),
+			Typ: "state_changed",
+			Det: fmt.Sprintf("%s -> %s", oldState, newState),
+		})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	rows, err = db.Query(`
+		SELECT h.ip, p.port, p.proto, p.service
+		FROM port_service p
+		JOIN host h ON h.id = p.host_id
+		WHERE h.cyc_id = ? AND p.state = 'open'
+		AND NOT EXISTS (
+			SELECT 1
+			FROM port_service current_p
+			JOIN host current_h ON current_h.id = current_p.host_id
+			WHERE current_h.cyc_id = ?
+			AND current_h.ip = h.ip
+			AND current_p.port = p.port
+			AND current_p.proto = p.proto
+		)
+	`, prev, cyc)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var ip, proto, svc string
+		var port int
+		if err := rows.Scan(&ip, &port, &proto, &svc); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		chgs = append(chgs, model.Change{
+			Cyc: cyc,
+			Ent: "port",
+			Key: fmt.Sprintf("%s:%d/%s", ip, port, proto),
+			Typ: "gone",
+			Det: svc,
+		})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
 	for _, ch := range chgs {
 		err = saveChange(db, ch)
 		if err != nil {

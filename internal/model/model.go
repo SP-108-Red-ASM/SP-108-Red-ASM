@@ -49,3 +49,9 @@ type Change struct {
 	Typ string
 	Det string
 }
+
+type ImportedEndpoint struct {
+	HostIP   string    `json:"host_ip"`
+	URL      string    `json:"url"`
+	Findings []Finding `json:"findings"`
+}
